@@ -146,7 +146,11 @@ def process_voice_message(audio_file: str) -> Dict[str, Any]:
             "language": language,
             "verdict": "uncertain",
             "confidence": 0,
-            "explanation": "Could not extract any claim from the audio.",
+            "explanation": (
+                "Could not extract any claim from the audio. "
+                "The audio may be in an unsupported format or the transcription failed. "
+                "Try sending the claim as text."
+            ),
             "sources": [],
             "virality_score": int(virality["score"]),
             "virality_reasoning": virality["reasoning"],
