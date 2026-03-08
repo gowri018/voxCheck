@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from fastapi import Body, FastAPI, Request, Response
+from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -49,6 +50,11 @@ def _startup() -> None:
 @app.get("/health")
 def health() -> Dict[str, Any]:
     return {"status": "ok"}
+
+
+@app.get("/")
+def home() -> RedirectResponse:
+    return RedirectResponse(url="/dashboard/")
 
 
 @app.post("/webhook/whatsapp")

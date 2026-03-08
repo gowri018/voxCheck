@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from .config import settings
+from .config import get_openai_key, settings
 from .utils import chunk_sources_for_prompt, safe_json_loads
 
 
@@ -49,40 +49,53 @@ def verify_claim(claim: str) -> Dict[str, Any]:
         if u:
             urls.append(u)
 
-    if not settings.OPENAI_API_KEY:
-        # Runnable fallback: without LLM, we can't robustly determine truth.
+    def _uncertain_fallback(explanation: str) -> Dict[str, Any]:
         return {
             "verdict": "uncertain",
             "confidence": 40 if urls else 20,
-            "explanation": "Automated verification requires an LLM API key. Sources were collected, but verdict is uncertain.",
+            "explanation": explanation,
             "sources": urls,
         }
 
+    api_key = get_openai_key()
+    if not api_key:
+        # Runnable fallback: without LLM, we can't robustly determine truth.
+        return _uncertain_fallback(
+            "Automated verification requires an LLM API key. Sources were collected, but verdict is uncertain."
+        )
+
     from openai import OpenAI  # lazy import
 
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    client = OpenAI(api_key=api_key)
 
     prompt = (
         "Determine if the claim is TRUE, FALSE, or UNCERTAIN based ONLY on the sources.\n"
         "Return JSON exactly in this shape:\n"
-        '{ "verdict": "true|false|uncertain", "confidence": 0-100, "explanation": "short", "sources": ["url", "..."] }\n\n'
+        '{ \"verdict\": \"true|false|uncertain\", \"confidence\": 0-100, \"explanation\": \"short\", \"sources\": [\"url\", \"...\"] }\n\n'
         f"Claim:\n{claim}\n\n"
         "Sources:\n"
         f"{chunk_sources_for_prompt(sources_raw)}"
     )
 
-    resp = client.chat.completions.create(
-        model=settings.OPENAI_MODEL,
-        messages=[
-            {"role": "system", "content": "You are a careful fact-checking assistant."},
-            {"role": "user", "content": prompt},
-        ],
-        response_format={"type": "json_object"},
-        temperature=0.2,
-    )
+    try:
+        resp = client.chat.completions.create(
+            model=settings.OPENAI_MODEL,
+            messages=[
+                {"role": "system", "content": "You are a careful fact-checking assistant."},
+                {"role": "user", "content": prompt},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2,
+        )
 
-    content = resp.choices[0].message.content or ""
-    data = safe_json_loads(content) or {}
+        content = resp.choices[0].message.content or ""
+        data = safe_json_loads(content) or {}
+    except Exception:
+        # e.g. quota exceeded or transient API failure
+        return _uncertain_fallback(
+            "Automated LLM-based verification is temporarily unavailable (for example due to quota limits). "
+            "Sources were collected, but verdict is uncertain."
+        )
 
     verdict = (data.get("verdict") or "uncertain").lower()
     if verdict not in ("true", "false", "uncertain"):

@@ -158,6 +158,120 @@ def process_voice_message(audio_file: str) -> Dict[str, Any]:
     return primary_result
 
 
+def process_text_message(text: str) -> Dict[str, Any]:
+    """
+    AI pipeline for plain text messages (no audio):
+      1) extract claims
+      2) cache check
+      3) verify (if new)
+      4) virality
+      5) counter-message
+      6) store
+      7) return response object (for primary claim)
+    """
+    text = (text or "").strip()
+    language = pick_language_fallback(text)
+
+    if not text:
+        return {
+            "claim": "",
+            "language": language,
+            "verdict": "uncertain",
+            "confidence": 0,
+            "explanation": "I did not receive any text to fact-check.",
+            "sources": [],
+            "virality_score": 1,
+            "virality_reasoning": "no content",
+            "counter_message": generate_counter_message("", "uncertain", language),
+            "from_cache": False,
+            "claim_id": None,
+        }
+
+    claims_obj = extract_claims(text)
+    claims = claims_obj.get("claims") or []
+    if not claims:
+        claims = [text[:400]]
+
+    virality = calculate_virality(text)
+
+    primary_result: Optional[Dict[str, Any]] = None
+
+    for idx, claim in enumerate(claims[:5]):
+        cached = claim_cache.find_cached_claim(claim, threshold=0.85)
+        if cached:
+            verdict = (cached.get("verdict") or "uncertain").lower()
+            confidence = int(cached.get("confidence") or 50)
+            explanation = cached.get("explanation") or "Previously verified claim (cached)."
+            sources = cached.get("sources") or []
+            virality_score = int(cached.get("virality_score") or virality["score"])
+
+            counter = generate_counter_message(claim, verdict, language)
+            result = {
+                "claim": claim,
+                "language": cached.get("language") or language,
+                "verdict": verdict,
+                "confidence": confidence,
+                "explanation": explanation,
+                "sources": sources,
+                "virality_score": virality_score,
+                "virality_reasoning": cached.get("virality_reasoning") or virality["reasoning"],
+                "counter_message": counter,
+                "from_cache": True,
+                "claim_id": cached.get("id"),
+            }
+        else:
+            fc = verify_claim(claim)
+            verdict = (fc.get("verdict") or "uncertain").lower()
+            confidence = int(fc.get("confidence") or 50)
+            explanation = fc.get("explanation") or ""
+            sources = fc.get("sources") or []
+            virality_score = int(virality["score"])
+
+            counter = generate_counter_message(claim, verdict, language)
+            claim_id = insert_claim(
+                claim_text=claim,
+                language=language,
+                verdict=verdict,
+                confidence=confidence,
+                explanation=explanation,
+                sources=sources,
+                virality_score=virality_score,
+            )
+            result = {
+                "claim": claim,
+                "language": language,
+                "verdict": verdict,
+                "confidence": confidence,
+                "explanation": explanation,
+                "sources": sources,
+                "virality_score": virality_score,
+                "virality_reasoning": virality["reasoning"],
+                "counter_message": counter,
+                "from_cache": False,
+                "claim_id": claim_id,
+            }
+
+        if idx == 0:
+            primary_result = result
+
+    if not primary_result:
+        primary_result = {
+            "claim": "",
+            "language": language,
+            "verdict": "uncertain",
+            "confidence": 0,
+            "explanation": "Could not extract any factual claim from this message.",
+            "sources": [],
+            "virality_score": int(virality["score"]),
+            "virality_reasoning": virality["reasoning"],
+            "counter_message": generate_counter_message("", "uncertain", language),
+            "from_cache": False,
+            "claim_id": None,
+        }
+
+    return primary_result
+
+
 def handle_incoming_whatsapp(form: Dict[str, Any]) -> Tuple[str, int, str]:
     """
     Takes Twilio webhook form and returns (body, status_code, content_type).
@@ -168,16 +282,41 @@ def handle_incoming_whatsapp(form: Dict[str, Any]) -> Tuple[str, int, str]:
     resp = MessagingResponse()
 
     if num_media <= 0:
-        resp.message(
-            "Please forward a voice note (audio). This bot fact-checks forwarded audio messages."
-        )
+        # Text-only message: run text pipeline
+        if body:
+            try:
+                result = process_text_message(body)
+                resp.message(format_whatsapp_reply(result))
+            except Exception:
+                resp.message(
+                    "Sorry—something went wrong while processing this message. "
+                    "Please try again in a few minutes."
+                )
+        else:
+            resp.message(
+                "Please send a WhatsApp text containing a factual claim, or forward a voice note (audio)."
+            )
         return str(resp), 200, "application/xml"
 
     media_url = form.get("MediaUrl0")
     media_type = form.get("MediaContentType0")  # e.g. audio/ogg
 
     if not media_url or (media_type and not media_type.startswith("audio/")):
-        resp.message("I received media, but it doesn't look like an audio message. Please send a voice note.")
+        # Non-audio media: if there is text, try to fact-check the text instead.
+        if body:
+            try:
+                result = process_text_message(body)
+                resp.message(format_whatsapp_reply(result))
+            except Exception:
+                resp.message(
+                    "I received media, but could not process it. "
+                    "Please send a voice note or a text message containing a factual claim."
+                )
+        else:
+            resp.message(
+                "I received media, but it doesn't look like an audio message. "
+                "Please send a voice note or a text message containing a factual claim."
+            )
         return str(resp), 200, "application/xml"
 
     tmp_path = None
@@ -186,8 +325,12 @@ def handle_incoming_whatsapp(form: Dict[str, Any]) -> Tuple[str, int, str]:
         result = process_voice_message(tmp_path)
         resp.message(format_whatsapp_reply(result))
         return str(resp), 200, "application/xml"
-    except Exception as e:
-        resp.message(f"Sorry—something went wrong while processing the audio. Error: {e}")
+    except Exception:
+        # Hide raw error details from end-users.
+        resp.message(
+            "Sorry—something went wrong while processing the audio message. "
+            "Please try again later or send the core claim as text."
+        )
         return str(resp), 200, "application/xml"
     finally:
         if tmp_path:

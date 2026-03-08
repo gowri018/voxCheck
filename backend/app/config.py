@@ -1,17 +1,26 @@
 import os
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 from dotenv import load_dotenv
 
+# Load .env from backend/ and project root (regardless of cwd)
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
+_PROJECT_ROOT = _BACKEND_DIR.parent
+load_dotenv(_PROJECT_ROOT / ".env")
+load_dotenv(_BACKEND_DIR / ".env")
 
-load_dotenv()
+
+def get_openai_key() -> str | None:
+    """Read OpenAI key at runtime from env (avoids stale import-time cache)."""
+    return os.environ.get("OPENAI_API_KEY") or None
 
 
 @dataclass(frozen=True)
 class Settings:
-    # OpenAI / LLM
-    OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
+    # OpenAI / LLM (read at runtime via get_openai_key() to avoid stale cache)
+    OPENAI_API_KEY: str | None = None  # Use get_openai_key() instead
     OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     WHISPER_MODEL: str = os.getenv("WHISPER_MODEL", "whisper-1")
 

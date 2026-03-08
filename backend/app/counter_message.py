@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Dict
 
-from .config import settings
+from .config import get_openai_key, settings
 
 
 TEMPLATES: Dict[str, str] = {
@@ -25,12 +25,13 @@ def generate_counter_message(claim: str, verdict: str, language: str | None) -> 
         base = TEMPLATES.get(lang, TEMPLATES["en"])
         return base
 
-    if not settings.OPENAI_API_KEY:
+    api_key = get_openai_key()
+    if not api_key:
         return TEMPLATES.get(lang, TEMPLATES["en"])
 
     from openai import OpenAI  # lazy import
 
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    client = OpenAI(api_key=api_key)
     prompt = (
         "Generate a short counter-message correcting misinformation.\n"
         "Constraints:\n"
@@ -42,13 +43,17 @@ def generate_counter_message(claim: str, verdict: str, language: str | None) -> 
         "Return only the message text."
     )
 
-    resp = client.chat.completions.create(
-        model=settings.OPENAI_MODEL,
-        messages=[
-            {"role": "system", "content": "You write short public-facing corrections."},
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.4,
-    )
-    return (resp.choices[0].message.content or TEMPLATES.get(lang, TEMPLATES["en"])).strip()
+    try:
+        resp = client.chat.completions.create(
+            model=settings.OPENAI_MODEL,
+            messages=[
+                {"role": "system", "content": "You write short public-facing corrections."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.4,
+        )
+        return (resp.choices[0].message.content or TEMPLATES.get(lang, TEMPLATES["en"])).strip()
+    except Exception:
+        # On quota / network errors, fall back to a simple template in the right language.
+        return TEMPLATES.get(lang, TEMPLATES["en"])
 

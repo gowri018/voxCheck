@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Dict, List
 
-from .config import settings
+from .config import get_openai_key, settings
 from .utils import safe_json_loads
 
 
@@ -23,13 +23,14 @@ def extract_claims(text: str) -> Dict[str, List[str]]:
     if not text:
         return {"claims": []}
 
-    if not settings.OPENAI_API_KEY:
+    api_key = get_openai_key()
+    if not api_key:
         # Simple heuristic fallback: treat the whole message as one claim if it looks like a claim
         return {"claims": [text[:400]]}
 
     from openai import OpenAI  # lazy import
 
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    client = OpenAI(api_key=api_key)
     user_prompt = (
         "Extract factual claims from the following message.\n"
         "Return JSON in the shape:\n"
@@ -37,17 +38,21 @@ def extract_claims(text: str) -> Dict[str, List[str]]:
         f"Message:\n{text}"
     )
 
-    resp = client.chat.completions.create(
-        model=settings.OPENAI_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        response_format={"type": "json_object"},
-        temperature=0.2,
-    )
-    content = resp.choices[0].message.content or ""
-    data = safe_json_loads(content) or {}
+    try:
+        resp = client.chat.completions.create(
+            model=settings.OPENAI_MODEL,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2,
+        )
+        content = resp.choices[0].message.content or ""
+        data = safe_json_loads(content) or {}
+    except Exception:
+        # On quota / network errors, fall back to treating the whole message as one claim.
+        return {"claims": [text[:400]]}
 
     claims = data.get("claims") if isinstance(data, dict) else None
     if not isinstance(claims, list):
